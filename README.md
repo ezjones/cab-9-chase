@@ -2,11 +2,13 @@
 
 A rusty flying taxi, four police cars and a rain-soaked neon city, path traced from scratch in C++ and Vulkan.
 
+**Made with Claude Opus 5.6** in [Claude Code](https://claude.com/claude-code). [See the prompts and iterations.](#how-it-was-made)
+
 ![A police car slams the flying cab from the side as the camera swings around them](docs/4-final.gif)
 
-**[Download the film (MP4)](docs/cab9_chase.mp4)**
+**[Download the film](https://github.com/ezjones/cab-9-chase/releases/latest/download/cab9_chase_1080p.mp4)** (1080p MP4, 37.5 seconds, 38 MB)
 
-This is an offline renderer and the short film it makes: 37.5 seconds, 900 frames, 1080p. There are no art assets, no game engine and no physics engine. Every building, car, sign, material and camera move is generated in code. It was made in conversation with [Claude Code](https://claude.com/claude-code); [the prompts and iterations](#how-it-was-made) are below.
+This is an offline renderer and the short film it makes: 37.5 seconds, 900 frames, 1080p. There are no art assets, no game engine and no physics engine. Every building, car, sign, material and camera move is generated in code.
 
 ![The cab heels over in a shower of sparks as a police car slams into its side](docs/hero.jpg)
 
