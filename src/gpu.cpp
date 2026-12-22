@@ -30,7 +30,7 @@ namespace {
 struct Buf { VkBuffer b = VK_NULL_HANDLE; VkDeviceMemory m = VK_NULL_HANDLE; VkDeviceSize size = 0; VkDeviceAddress addr = 0; void* map = nullptr; };
 struct GpuCam { vec3 pos, fwd, right, up; float tanHalf; };
 struct GpuSlice { GpuCam c0, c1, mid; float tau, time; };
-struct Push { uint32_t width, height, slice, frame, spp; };
+struct Push { uint32_t width, height, slice, frame, spp, clay; };
 GpuCam conv(const Camera& c) { return {c.pos, c.fwd, c.right, c.up, c.tanHalf}; }
 constexpr uint32_t MAX_INST = 70000;
 }
@@ -39,7 +39,7 @@ struct Gpu::Impl {
     VkInstance inst{}; VkPhysicalDevice pd{}; VkDevice dev{}; VkQueue q{}; uint32_t qf = 0; VkPhysicalDeviceMemoryProperties mp{}; std::string name; uint32_t scratchAlign = 256;
     VkCommandPool pool{}; std::vector<VkCommandBuffer> cbs; VkCommandBuffer cb1{}; VkFence fence{};
     VkDescriptorSetLayout dsl{}; VkPipelineLayout pl{}; VkPipeline pipe{}; VkDescriptorPool dp{}; VkDescriptorSet ds{};
-    std::vector<Buf*> all; int w, h, maxSlices;
+    std::vector<Buf*> all; int w, h, maxSlices; bool clay = false;
     Buf vb, ib, mb, instb, ls, lso, lsi, ld, ldo, ldi, sb, gb, wb, accum, aux, readback, blasBuf, tlasBuf, tlasScratch, tlasInst;
     std::vector<VkAccelerationStructureKHR> blas; std::vector<VkDeviceAddress> blasAddr; std::vector<uint32_t> vOff, iOff, tOff; VkAccelerationStructureKHR tlas{};
 
@@ -137,8 +137,8 @@ struct Gpu::Impl {
     }
 };
 
-Gpu::Gpu(const Scene& s, int w, int h, int maxSlices, bool validate) : p(new Impl) {
-    auto& g = *p; g.w = w; g.h = h; g.maxSlices = maxSlices; g.initDevice(validate); g.buildGeometry(s);
+Gpu::Gpu(const Scene& s, int w, int h, int maxSlices, bool validate, bool clay) : p(new Impl) {
+    auto& g = *p; g.clay = clay; g.w = w; g.h = h; g.maxSlices = maxSlices; g.initDevice(validate); g.buildGeometry(s);
     LightGrid lg = buildGrid(s.staticLights); g.upload(g.ls, s.staticLights); g.upload(g.lso, lg.offset); g.upload(g.lsi, lg.index); g.upload(g.gb, s.font.segs); g.upload(g.wb, s.font.words);
     g.make(g.instb, MAX_INST * sizeof(GpuInst), Impl::Upload); g.make(g.ld, 60000 * sizeof(GpuLight), Impl::Upload); g.make(g.ldo, lg.offset.size() * 4, Impl::Upload); g.make(g.ldi, 4'000'000, Impl::Upload); g.make(g.sb, maxSlices * sizeof(GpuSlice), Impl::Upload);
     VkDeviceSize px = VkDeviceSize(w) * h * 16; g.make(g.accum, px, Impl::Device); g.make(g.aux, px * 2, Impl::Device); g.make(g.readback, px * 3, Impl::Readback);
@@ -159,23 +159,26 @@ std::string Gpu::deviceName() const { return p->name; }
 void Gpu::render(Scene& s, float t, float shutter, int spp, uint32_t frame, GBuffer& out) {
     auto& g = *p; spp = std::min(spp, g.maxSlices); s.gather(t); uint32_t n = uint32_t(s.insts.size()); if (n > MAX_INST) throw std::runtime_error("too many instances");
     for (uint32_t i = 0; i < n; i++) { uint32_t k = s.protoOf[i]; s.insts[i].vtx = g.vOff[k]; s.insts[i].idx = g.iOff[k]; s.insts[i].tri = g.tOff[k]; }
+    if (g.clay) s.lights.clear();  // the grey preview has no lamps
     LightGrid lg = buildGrid(s.lights); g.refill(g.instb, s.insts, "instances"); g.refill(g.ld, s.lights, "lights"); g.refill(g.ldo, lg.offset, "light offsets"); g.refill(g.ldi, lg.index, "light indices");
-    auto* sl = static_cast<GpuSlice*>(g.sb.map); auto* ti = static_cast<VkAccelerationStructureInstanceKHR*>(g.tlasInst.map); int T = std::min<int>(16, std::max(1u, std::thread::hardware_concurrency())); std::vector<std::thread> th;
-    for (int k = 0; k < T; k++) th.emplace_back([&, k] {
+    auto* sl = static_cast<GpuSlice*>(g.sb.map); auto* ti = static_cast<VkAccelerationStructureInstanceKHR*>(g.tlasInst.map); int T = std::min<int>(16, std::max(1u, std::thread::hardware_concurrency())); std::vector<std::thread> th; const int poses = shutter > 0 ? spp : 1;  // with no shutter interval every slice is the same instant
+    for (int k = 0; k < std::min(T, poses); k++) th.emplace_back([&, k] {
         std::vector<float> xf(size_t(n) * 12);
-        for (int i = k; i < spp; i += T) {
+        for (int i = k; i < poses; i += T) {
             float a = t + shutter * (float(i) / spp - .5f), b = t + shutter * (float(i + 1) / spp - .5f), m = (a + b) * .5f; sl[i] = {conv(s.camera(a)), conv(s.camera(b)), conv(s.camera(m)), m - t, m}; s.transforms(m, reinterpret_cast<float(*)[12]>(xf.data())); auto* o = ti + size_t(i) * MAX_INST;
             for (uint32_t j = 0; j < n; j++) { VkAccelerationStructureInstanceKHR v{}; std::memcpy(&v.transform, &xf[size_t(j) * 12], 48); v.instanceCustomIndex = j; v.mask = s.masks[j]; v.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR; v.accelerationStructureReference = g.blasAddr[s.protoOf[j]]; o[j] = v; }
         }
     });
     for (auto& x : th) x.join();
+    for (int i = poses; i < spp; i++) sl[i] = sl[0];
     const auto CS = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, BS = VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, TS = VK_PIPELINE_STAGE_TRANSFER_BIT; const auto RW = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     for (int i = 0; i < spp; i++) {
         VkCommandBuffer c = g.cbs[i]; g.begin(c); if (!i) { vkCmdFillBuffer(c, g.accum.b, 0, VK_WHOLE_SIZE, 0); vkCmdFillBuffer(c, g.aux.b, 0, VK_WHOLE_SIZE, 0); g.barrier(c, TS, VK_ACCESS_TRANSFER_WRITE_BIT, CS, RW); }
         VkAccelerationStructureGeometryKHR ge; VkAccelerationStructureBuildGeometryInfoKHR bi; g.buildTlasInfo(ge, bi, g.tlasInst.addr + VkDeviceSize(i) * MAX_INST * sizeof(VkAccelerationStructureInstanceKHR)); bi.dstAccelerationStructure = g.tlas; bi.scratchData.deviceAddress = g.alignUp(g.tlasScratch.addr, g.scratchAlign); VkAccelerationStructureBuildRangeInfoKHR r{n, 0, 0, 0}; const auto* rp = &r;
         g.barrier(c, CS | BS, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, BS, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
-        vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &rp); g.barrier(c, BS, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, CS, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
-        vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe); vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, g.pl, 0, 1, &g.ds, 0, nullptr); Push pc{uint32_t(g.w), uint32_t(g.h), uint32_t(i), frame, uint32_t(spp)}; vkCmdPushConstants(c, g.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc); vkCmdDispatch(c, (g.w + 7) / 8, (g.h + 7) / 8, 1);
+        if (i < poses) vkCmdBuildAccelerationStructuresKHR(c, 1, &bi, &rp);
+        g.barrier(c, BS, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, CS, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+        vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe); vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, g.pl, 0, 1, &g.ds, 0, nullptr); Push pc{uint32_t(g.w), uint32_t(g.h), uint32_t(i), frame, uint32_t(spp), g.clay}; vkCmdPushConstants(c, g.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc); vkCmdDispatch(c, (g.w + 7) / 8, (g.h + 7) / 8, 1);
         g.barrier(c, CS, RW, CS | TS, RW | VK_ACCESS_TRANSFER_READ_BIT);
         if (i == spp - 1) { VkDeviceSize px = VkDeviceSize(g.w) * g.h * 16; VkBufferCopy a{0, 0, px}, b{0, px, px * 2}; vkCmdCopyBuffer(c, g.accum.b, g.readback.b, 1, &a); vkCmdCopyBuffer(c, g.aux.b, g.readback.b, 1, &b); g.barrier(c, TS, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT); }
         g.submit(c, i == spp - 1 ? g.fence : VK_NULL_HANDLE);

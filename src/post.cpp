@@ -97,6 +97,8 @@ void Post::run(const Scene& s, GBuffer& g, float t, float shutter, uint32_t fram
         vec3 a, b; if (!P1(x.point(o), a) || !P1(x.point(o * vec3(.99f, 1, 1) + vec3(0, 0, -len)), b)) continue; Proj Pm{cm, w, h}; Pm(x.point(o), a); Pm(x.point(o + vec3(0, 0, -len)), b); a.z -= .3f; b.z -= .3f;
         streak(im, g.depth, w, h, a, b, 7.f * px, mix(vec3(1.f, .30f, .05f), vec3(.45f, .60f, 1.f), sat(1 - rr * 14)) * .30f);
     }
+    std::vector<Spark> sp; s.sparks(t, shutter, sp);
+    for (auto& q : sp) { vec3 a, b; if (!P0(q.a, a) || !P1(q.b, b)) continue; float len = length(vec2{b.x - a.x, b.y - a.y}) / px; streak(im, g.depth, w, h, a, b, clampf(h * .011f * q.size / (a.z * c0.tanHalf), .8f * px, 4.f * px), q.color * (2.2f / (1.4f + std::sqrt(len) * .45f))); }
     pyramid();
     for (int k = int(L.size()) - 2; k >= 1; k--) { Level& a = L[k]; const Level& b = L[k + 1]; rows(a.h, [&](int y) { for (int x = 0; x < a.w; x++) a.p[y * a.w + x] = a.p[y * a.w + x] * .55f + b.lin(x * .5f - .25f, y * .5f - .25f) * .62f; }); }
     rgb.resize(size_t(N) * 3); const Level& B = L[1]; const Level& S = L[0];
@@ -109,4 +111,30 @@ void Post::run(const Scene& s, GBuffer& g, float t, float shutter, uint32_t fram
             for (int k = 0; k < 3; k++) { float q = c[k] <= .0031308f ? c[k] * 12.92f : 1.055f * std::pow(c[k], 1 / 2.4f) - .055f; q += gr * (.013f + .012f * (1 - dl)); rgb[(size_t(y) * w + x) * 3 + k] = uint8_t(clampf(q * 255 + .5f, 0, 255)); }
         }
     });
+}
+
+static void drawText(const Scene& s, std::vector<uint8_t>& rgb, int w, int h, const std::string& text, float x, float y, float size) {  // y is the top edge
+    float u = size / 6, adv = 5.8f * u; for (size_t c = 0; c < text.size(); c++, x += adv) {
+        char ch = text[c]; int g = ch >= 'A' && ch <= 'Z' ? ch - 'A' : ch >= '0' && ch <= '9' ? 26 + ch - '0' : ch == '-' ? 36 : ch == '.' ? 38 : -1; if (g < 0) continue;
+        for (int py = std::max(0, int(y - u)); py < std::min(h, int(y + size + u + 1)); py++) for (int px = std::max(0, int(x - u)); px < std::min(w, int(x + 5 * u + 1)); px++) {
+            float gx = (px + .5f - x) / u, gy = 6 - (py + .5f - y) / u, d = 9;
+            for (int k = 0; k < GLYPH_SEGS; k++) { vec4 q = s.font.segs[g * GLYPH_SEGS + k]; if (q.x < -1) break; if (ch == '.') { q.y = 0; q.w = .1f; } float bx = q.z - q.x, by = q.w - q.y, ax = gx - q.x, ay = gy - q.y, e = sat((ax * bx + ay * by) / std::max(1e-5f, bx * bx + by * by)); d = std::min(d, std::sqrt((ax - bx * e) * (ax - bx * e) + (ay - by * e) * (ay - by * e))); }
+            float a = sat((.52f - d) * u + .5f); for (int k = 0; k < 3; k++) { auto& o = rgb[(size_t(py) * w + px) * 3 + k]; o = uint8_t(o + (255 - o) * a); }
+        }
+    }
+}
+void Post::runPreview(const Scene& s, GBuffer& g, float t, int frame, std::vector<uint8_t>& rgb) {
+    const int w = p->w, h = p->h; const size_t N = size_t(w) * h;
+#ifdef HAVE_OIDN
+    if (p->dn) { p->bc.write(0, N * 12, g.color.data()); p->ba.write(0, N * 12, g.albedo.data()); p->bn.write(0, N * 12, g.normal.data()); p->flt.execute(); const char* m; if (p->dev.getError(m) != oidn::Error::None) throw std::runtime_error(std::string("denoiser: ") + m); p->bc.read(0, N * 12, g.color.data()); }
+#endif
+    rgb.resize(N * 3); for (size_t i = 0; i < N; i++) { uint8_t v = uint8_t(255 * std::pow(sat(g.color[i * 3] * 1.08f), 1 / 2.2f) + .5f); rgb[i * 3] = rgb[i * 3 + 1] = rgb[i * 3 + 2] = v; }
+    std::vector<Spark> sp; const float sh = .4f / 24; s.sparks(t, sh, sp);
+    if (!sp.empty()) {  // sparks as plain white streaks, to judge timing and direction
+        Img im(N); Camera c0 = s.camera(t), c1 = c0; Proj P{c0, w, h}, P2{c1, w, h}; vec3 mv = (s.cab(t + sh / 2).pos - s.cab(t - sh / 2).pos) * .5f; float px = h / 1080.f;
+        for (auto& q : sp) { vec3 a, b; if (P(q.a + mv, a) && P2(q.b - mv, b)) streak(im, g.depth, w, h, a, b, clampf(h * .012f * q.size / (a.z * c0.tanHalf), 1.3f * px, 4.f * px), vec3(sat(q.color.x * .12f))); }
+        for (size_t i = 0; i < N; i++) if (im[i].x > 0) for (int k = 0; k < 3; k++) rgb[i * 3 + k] = uint8_t(mix(rgb[i * 3 + k], 255.f, sat(im[i].x)));
+    }
+    float z = h / 720.f; int bar = int(62 * z); for (int y = 0; y < bar; y++) for (int x = 0; x < w; x++) for (int k = 0; k < 3; k++) { auto& o = rgb[(size_t(y) * w + x) * 3 + k]; o = uint8_t(o * .22f); }
+    char b[64]; std::snprintf(b, sizeof b, "FRAME %04d", frame); drawText(s, rgb, w, h, b, 20 * z, 14 * z, 34 * z); std::snprintf(b, sizeof b, "%05.2f S", t); drawText(s, rgb, w, h, b, 395 * z, 22 * z, 20 * z); drawText(s, rgb, w, h, s.shotLabel(t), 560 * z, 22 * z, 20 * z);
 }

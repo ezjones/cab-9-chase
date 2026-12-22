@@ -25,19 +25,26 @@ struct Mover {  // straight-line traffic, wrapping around the world
     vec3 position(float t) const; Xform xform(float t) const;
 };
 
+struct Spark { vec3 a, b, color; float size; };  // positions at shutter open and close
 struct LightGrid { std::vector<uint32_t> offset, index; };
 LightGrid buildGrid(const std::vector<GpuLight>& l);
 
 struct Scene {
+    static constexpr float HZ = 240.f, LEAD = 2.f, ROUTE_DS = .25f;  // table rate, seconds kept before t = 0, route spacing
+    static constexpr int COPS = 4;                                    // two chasers and a two-car roadblock
     std::vector<Mesh> protos;
     std::vector<GpuLight> staticLights;
     FontData font;
-    float duration = 30;
+    float duration = 37.5f;
 
     void build(float seconds);
     Camera camera(float t) const;
     Pose cab(float t) const;
     Pose cop(int i, float t) const;
+    void sparks(float t, float shutter, std::vector<Spark>& out) const;
+    std::string shotLabel(float t) const;
+    float scriptTime(float t) const;   // clock to script seconds (places on the route), and back
+    float clockTime(float ts) const;
 
     // Per-frame visible set.
     std::vector<GpuInst> insts; std::vector<uint32_t> protoOf; std::vector<uint8_t> masks;
@@ -45,15 +52,17 @@ struct Scene {
     void gather(float t);
     void transforms(float t, float (*out)[12]) const;  // one row-major 3x4 per gathered instance
     std::string clearanceReport() const;
+    float wallDist(vec3 p) const;
 
 private:
-    struct Base { vec3 pos, fwd; float speed, curv; };
-    std::vector<Base> base_; std::vector<Pose> cab_; std::vector<Camera> cam_;
+    std::vector<vec3> route_, routeT_, rig_; std::vector<float> dist_, script_, speed_, curv_, hits_; float gap_ = 0; int T_ = 0;
+    std::vector<Pose> cab_, cop_[COPS]; std::vector<Camera> cam_;
     std::vector<StaticInst> stat_; std::vector<Mover> mov_;
     std::vector<uint32_t> actS_, actM_;
     uint32_t cabProto_ = 0, copProto_ = 0;
-    Base base(float t) const;
-    float weave(float t) const;
-    void buildPath(); void buildCity(); void buildTraffic();
+    vec3 contactPoint(int k, float t, Rng& e, vec3& out, vec3& vel) const;
+    bool sparkLight(int k, float t, vec3& pos, float& power) const;
+    vec3 routeAt(float s, vec3* left = nullptr, vec3* fwd = nullptr) const;
+    void buildPath(); void buildActors(); void buildCity(); void buildTraffic();
     bool nearPath(const Box3& b, float margin) const;
 };

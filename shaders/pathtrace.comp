@@ -27,7 +27,7 @@ layout(set = 0, binding = 12, scalar) readonly buffer LDI { uint idxD[]; };
 layout(set = 0, binding = 13, scalar) readonly buffer SB { Slice slices[]; };
 layout(set = 0, binding = 14, scalar) readonly buffer GB { vec4 glyphs[]; };
 layout(set = 0, binding = 15, scalar) readonly buffer WB { uint words[]; };
-layout(push_constant) uniform PC { uint width, height, slice, frame, spp; } pc;
+layout(push_constant) uniform PC { uint width, height, slice, frame, spp, clay; } pc;
 
 const float PI = 3.14159265;
 const int GLYPH_SEGS = 14; const uint WORD_LEN = 12u;
@@ -96,6 +96,21 @@ vec3 sky(vec3 d) {
     float h = clamp(d.y, 0.0, 1.0); vec3 c = mix(vec3(0.17, 0.105, 0.125), vec3(0.050, 0.046, 0.074), pow(h, 0.45)); if (d.y > 0.02) { vec2 q = d.xz / (d.y + 0.12); c *= 0.45 + 1.2 * fbm(vec3(q * 1.6, 0.5), 5); } return c;
 }
 
+// Animation preview: untextured grey models under a soft sky and one key light.
+float clayAlbedo(uint m, vec3 P) {
+    switch (m) {
+    case M_CABPAINT: return 0.92; case M_TAXISIGN: return 1.0; case M_COPPAINT: return 0.055; case M_STROBE_R: return 0.35; case M_STROBE_B: return 0.9;
+    case M_CARGLASS: case M_CLEARGLASS: case M_BLACK: case M_RUBBER: return 0.05; case M_WINDOW: case M_CURTAIN: case M_SHOP: return 0.27; case M_PAINT: return 0.42; case M_THRUSTER: case M_HEADLIGHT: return 0.9; case M_TAILLIGHT: return 0.6;
+    case M_NEON: case M_SCREEN: case M_LEDSTRIP: return 0.72; case M_SIDEWALK: return 0.40; case M_ROOF: return 0.45; case M_DARKMETAL: case M_RUSTMETAL: return 0.30;
+    case M_ROAD: { vec2 c = abs(P.xz - floor(P.xz / 100.0 + 0.5) * 100.0); float lat = min(c.x, c.y), other = max(c.x, c.y), lon = c.x < c.y ? P.z : P.x; return other > 14.0 && (abs(lat) < 0.12 || (abs(lat - 3.62) < 0.08 && fract(lon / 6.0) < 0.5)) ? 0.6 : 0.20; }
+    } return 0.55;
+}
+float clay(uint mat, vec3 P, vec3 Ng, vec3 N, float t, vec3 d) {
+    const vec3 S = normalize(vec3(0.45, 0.80, 0.32)); vec3 o = P + Ng * 0.01, tx, ty; basis(N, tx, ty); vec2 u = rnd2(); float r = sqrt(u.x), ph = 6.2832 * u.y; vec3 a = normalize(tx * r * cos(ph) + ty * r * sin(ph) + N * sqrt(1.0 - u.x));
+    float ao = dot(a, Ng) > 0.0 && !occluded(o, a, 22.0) ? 0.75 + 0.25 * a.y : 0.10, k = max(dot(N, S), 0.0); if (k > 0.0 && occluded(o, S, 400.0)) k *= 0.12;
+    float c = clayAlbedo(mat, P) * (0.62 * ao + 0.62 * k + 0.10 * max(dot(N, -d), 0.0)); return mix(0.60, c, exp(-t / 420.0));
+}
+
 void main() {
     uvec2 px = gl_GlobalInvocationID.xy; if (px.x >= pc.width || px.y >= pc.height) return; uint pi = px.y * pc.width + px.x;
     rs = pcg3(uvec3(px, pc.frame * 1024u + pc.slice)).x; Slice sl = slices[pc.slice]; gTau = sl.tau;
@@ -118,8 +133,9 @@ void main() {
                 hit = true; o = oc; d = dc; t = rayQueryGetIntersectionTEXT(h, true); ii = rayQueryGetIntersectionInstanceCustomIndexEXT(h, true); prim = rayQueryGetIntersectionPrimitiveIndexEXT(h, true); bc = rayQueryGetIntersectionBarycentricsEXT(h, true); o2w = rayQueryGetIntersectionObjectToWorldEXT(h, true); w2o = rayQueryGetIntersectionWorldToObjectEXT(h, true);
             }
             // Single scattering from every nearby light: the halos and beams in the rain.
+            if (pc.clay != 0u) { if (!hit) { accum[pi] += vec4(vec3(0.60), 1.0); aux[pi * 2u] += vec4(vec3(0.6), 2000.0); return; } } else {
             float TT = min(t, 260.0), k = log((TT + 12.0) / 12.0), ts = 12.0 * (exp(rnd() * k) - 1.0); vec3 fp = o + d * ts; Surf none;
-            float dens = FOG * 1.35 * exp(-max(fp.y, 0.0) / FOG_H) * exp(-fogDepth(o, d, ts)) * (ts + 12.0) * k; L += min(direct(fp, vec3(0), -d, none, true, 5) * dens, vec3(4.0));
+            float dens = FOG * 1.35 * exp(-max(fp.y, 0.0) / FOG_H) * exp(-fogDepth(o, d, ts)) * (ts + 12.0) * k; L += min(direct(fp, vec3(0), -d, none, true, 5) * dens, vec3(4.0)); }
         }
         float tr = exp(-fogDepth(o, d, t)); L += T * (1.0 - tr) * glow(o.y + d.y * min(t, 300.0) * 0.5); T *= tr;
         if (!hit) { L += T * sky(d) * (b == 0 ? 1.0 : 1.3); break; }
@@ -130,6 +146,7 @@ void main() {
         vec3 Ng = normalize(nm * gO), N = normalize(nm * nO); if (dot(Ng, d) > 0.0) Ng = -Ng; if (dot(N, Ng) < 0.0) { N = -N; nO = -nO; }
         vec3 V = -d, P = o + d * t; travelled += t; uint mat = triMat[I.tri + prim];
         vec3 vO = normalize(mat3(w2o) * d); vec2 du1 = B.uv - A.uv, du2 = C.uv - A.uv; vec3 To = (B.p - A.p) * du2.y - (C.p - A.p) * du1.y; if (du1.x * du2.y - du2.x * du1.y < 0.0) To = -To;
+        if (pc.clay != 0u) { float c = clay(mat, P, Ng, N, t, d); accum[pi] += vec4(vec3(c), 1.0); aux[pi * 2u] += vec4(vec3(clayAlbedo(mat, P)), t); aux[pi * 2u + 1u] += vec4(N, 0.0); return; }
         Surf s = surface(mat, I, P, p, nO, N, uv, vO, To, travelled, sl.time, b);
         if (dot(s.N, V) < 0.02) s.N = normalize(s.N + V * (0.03 - dot(s.N, V))); if (dot(s.Nc, V) < 0.02) s.Nc = normalize(s.Nc + V * (0.03 - dot(s.Nc, V)));
         float eps = 0.003 + 2e-5 * t;
