@@ -46,10 +46,10 @@ struct Post::Impl {
     oidn::DeviceRef dev; oidn::FilterRef flt; oidn::BufferRef bc, ba, bn;
 #endif
 };
-Post::Post(int w, int h, bool denoise) : p(new Impl{w, h, denoise}) {
+Post::Post(int w, int h, bool denoise, bool gpuDenoise) : p(new Impl{w, h, denoise}) {
 #ifdef HAVE_OIDN
     if (denoise) {
-        for (auto ty : {oidn::DeviceType::HIP, oidn::DeviceType::CPU}) { p->dev = oidn::newDevice(ty); if (!p->dev) continue; p->dev.commit(); const char* m = nullptr; if (p->dev.getError(m) == oidn::Error::None) { p->name = ty == oidn::DeviceType::HIP ? "Open Image Denoise (GPU)" : "Open Image Denoise (CPU)"; break; } std::printf("denoiser: %s\n", m ? m : "?"); p->dev = nullptr; }
+        for (auto ty : {oidn::DeviceType::HIP, oidn::DeviceType::CPU}) { if (ty == oidn::DeviceType::HIP && !gpuDenoise) continue; p->dev = oidn::newDevice(ty); if (!p->dev) continue; p->dev.commit(); const char* m = nullptr; if (p->dev.getError(m) == oidn::Error::None) { p->name = ty == oidn::DeviceType::HIP ? "Open Image Denoise (GPU)" : "Open Image Denoise (CPU)"; break; } std::printf("denoiser: %s\n", m ? m : "?"); p->dev = nullptr; }
         if (!p->dev) throw std::runtime_error("Open Image Denoise could not start on any device");
         size_t n = size_t(w) * h * 12; p->bc = p->dev.newBuffer(n); p->ba = p->dev.newBuffer(n); p->bn = p->dev.newBuffer(n); p->flt = p->dev.newFilter("RT"); p->flt.setImage("color", p->bc, oidn::Format::Float3, w, h); p->flt.setImage("albedo", p->ba, oidn::Format::Float3, w, h); p->flt.setImage("normal", p->bn, oidn::Format::Float3, w, h); p->flt.setImage("output", p->bc, oidn::Format::Float3, w, h); p->flt.set("hdr", true); p->flt.commit();
         const char* m; if (p->dev.getError(m) != oidn::Error::None) throw std::runtime_error(std::string("denoiser: ") + m);

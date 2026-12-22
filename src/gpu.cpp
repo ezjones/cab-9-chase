@@ -181,9 +181,9 @@ void Gpu::render(Scene& s, float t, float shutter, int spp, uint32_t frame, GBuf
         vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, g.pipe); vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_COMPUTE, g.pl, 0, 1, &g.ds, 0, nullptr); Push pc{uint32_t(g.w), uint32_t(g.h), uint32_t(i), frame, uint32_t(spp), g.clay}; vkCmdPushConstants(c, g.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc); vkCmdDispatch(c, (g.w + 7) / 8, (g.h + 7) / 8, 1);
         g.barrier(c, CS, RW, CS | TS, RW | VK_ACCESS_TRANSFER_READ_BIT);
         if (i == spp - 1) { VkDeviceSize px = VkDeviceSize(g.w) * g.h * 16; VkBufferCopy a{0, 0, px}, b{0, px, px * 2}; vkCmdCopyBuffer(c, g.accum.b, g.readback.b, 1, &a); vkCmdCopyBuffer(c, g.aux.b, g.readback.b, 1, &b); g.barrier(c, TS, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT); }
-        g.submit(c, i == spp - 1 ? g.fence : VK_NULL_HANDLE);
+        // Never queue more than a few slices: a long backlog starves the desktop and risks a driver timeout.
+        bool sync = i % 4 == 3 || i == spp - 1; g.submit(c, sync ? g.fence : VK_NULL_HANDLE); if (sync) g.waitFence();
     }
-    g.waitFence();
     int N = g.w * g.h; out.w = g.w; out.h = g.h; out.color.resize(N * 3); out.albedo.resize(N * 3); out.normal.resize(N * 3); out.depth.resize(N); const float* A = static_cast<const float*>(g.readback.map); const float* X = A + size_t(N) * 4; float k = 1.f / spp;
     for (int i = 0; i < N; i++) { for (int c = 0; c < 3; c++) { out.color[i * 3 + c] = A[i * 4 + c] * k; out.albedo[i * 3 + c] = X[i * 8 + c] * k; out.normal[i * 3 + c] = X[i * 8 + 4 + c] * k; } out.depth[i] = X[i * 8 + 3] * k; }
 }

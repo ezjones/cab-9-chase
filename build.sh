@@ -3,7 +3,7 @@
 # Windows tools dislike \\wsl$ paths, so the sources are mirrored to a folder on C: first.
 set -euo pipefail
 cd "$(dirname "$0")"
-DEST="${NEON_DEST:-/mnt/c/Users/$USER/3dcity}"
+DEST="${CAB9_DEST:-/mnt/c/Users/$USER/cab-9-chase}"
 mkdir -p build "$DEST/src"
 [ build/compile_shader -nt tools/compile_shader.cpp ] || g++ -std=c++17 -O1 tools/compile_shader.cpp -lshaderc_shared -o build/compile_shader
 if [ shaders/pathtrace.comp -nt src/pathtrace_spv.h ] || [ shaders/materials.glsl -nt src/pathtrace_spv.h ]; then build/compile_shader shaders/pathtrace.comp src/pathtrace_spv.h; fi
