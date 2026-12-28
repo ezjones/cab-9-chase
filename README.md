@@ -8,6 +8,8 @@ A rusty flying taxi, four police cars and a rain-soaked neon city, path traced f
 
 **[Download the film](https://github.com/ezjones/cab-9-chase/releases/latest/download/cab9_chase_1080p.mp4)** (1080p MP4, 37.5 seconds, 38 MB)
 
+**[Read the making of](https://ezjones.github.io/posts/cab-9-chase/)** on my blog
+
 This is an offline renderer and the short film it makes: 37.5 seconds, 900 frames, 1080p. There are no art assets, no game engine and no physics engine. Every building, car, sign, material and camera move is generated in code.
 
 ![The cab heels over in a shower of sparks as a police car slams into its side](docs/hero.jpg)
@@ -38,6 +40,8 @@ This is an offline renderer and the short film it makes: 37.5 seconds, 900 frame
 - Sparks and camera shake come from the actual point and direction of each impact
 
 ## How it was made
+
+The full story is in [the making-of post](https://ezjones.github.io/posts/cab-9-chase/). This is the short version.
 
 I described what I wanted, watched the result and gave notes. Claude wrote the code. These are my prompts, trimmed and with the typos fixed.
 
